@@ -3,6 +3,7 @@ from glob import glob
 from math import erf
 from natsort import natsorted
 import h5py
+import os
 from os.path import abspath, exists
 
 cubemap_directions = "forward", "left", "right", "up", "down", "backward"
@@ -174,21 +175,56 @@ def sigma_quantile_limits(map_arrays, log_scale=False, nsigma=3.0, max_samples=5
     return float(lo), float(hi)
 
 
+def is_snapdir(path):
+    """True for a multi-file snapshot directory (GIZMO's snapdir_NNN/)."""
+    return os.path.isdir(path) and os.path.basename(os.path.normpath(path)).startswith("snapdir_")
+
+
+def snapshot_files(path):
+    """HDF5 files making up one snapshot: the file itself, or every chunk of a snapdir."""
+    if not is_snapdir(path):
+        return [path]
+    files = natsorted(glob(os.path.join(path, "*.hdf5")))
+    if not files:
+        raise FileNotFoundError(f"No .hdf5 files in snapshot directory '{path}'")
+    return files
+
+
+def normalize_snapshot_paths(paths):
+    """Map each input path to one entry per snapshot: chunk files of a snapdir
+    (e.g. a shell glob snapdir_556/*.hdf5) collapse to the snapdir itself."""
+    out = []
+    for p in paths:
+        parent = os.path.dirname(os.path.abspath(p))
+        if p.endswith(".hdf5") and is_snapdir(parent):
+            p = parent
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def snapshots_in_directory(directory):
+    """Every single-file snapshot and snapdir directly inside directory."""
+    return natsorted(
+        glob(os.path.join(directory, "snapshot*.hdf5"))
+        + [d for d in glob(os.path.join(directory, "snapdir_*")) if is_snapdir(d)]
+    )
+
+
 def get_snapshot_time_dict(snaps, save_to_file=True):
     snaps = natsorted(snaps)
-    all_snaps = natsorted(
-        glob(snaps[0].split("snapshot")[0] + "snapshot*.hdf5")
-    )  # look for other snapshots in same directory
     if (
         len(snaps) == 1
     ):  # if we only have one snapshot, keep it simple and just open the file. otherwise we will do some fancy stuff to avoid opening multiple files for the timeline
-        return {snapnum_from_path(snaps[0]): h5py.File(snaps[0], "r")["Header"].attrs["Time"]}
+        with h5py.File(snapshot_files(snaps[0])[0], "r") as F:
+            return {snapnum_from_path(snaps[0]): F["Header"].attrs["Time"]}
 
     # don't yet know what the snapshot times are - get the snapshot times in a prepass
     snaptimes = []
     snapnums = []
 
-    snaptimes_path = abspath(snaps[0]).split("/snapshot")[0] + "/.snapshot_times"
+    outdir = os.path.dirname(abspath(snaps[0]))
+    snaptimes_path = os.path.join(outdir, ".snapshot_times")
 
     if exists(snaptimes_path):
         snapnums, snaptimes = np.atleast_2d(np.loadtxt(snaptimes_path).T)
@@ -200,10 +236,10 @@ def get_snapshot_time_dict(snaps, save_to_file=True):
         [not (snapnum_from_path(s) in snaptime_dict.keys()) for s in snaps]
     ):  # check if we have a snapshot missing from the dictionary, if so we must do a pass
         print("Sinkvis2 getting snapshot times...")
-        for s in all_snaps:
+        for s in snapshots_in_directory(outdir):  # other snapshots in the same directory too
             print(s)
             try:
-                with h5py.File(s, "r") as F:
+                with h5py.File(snapshot_files(s)[0], "r") as F:
                     snaptime_dict[snapnum_from_path(s)] = F["Header"].attrs["Time"]
             except:
                 pass
@@ -214,8 +250,10 @@ def get_snapshot_time_dict(snaps, save_to_file=True):
 
 
 def snapnum_from_path(path):
+    name = os.path.basename(os.path.normpath(path))
     try:
-        return int(path.split("snapshot_")[1].split("_")[0].split(".")[0])
+        prefix = "snapdir_" if name.startswith("snapdir_") else "snapshot_"
+        return int(name.split(prefix)[1].split("_")[0].split(".")[0])
     except Exception as e:
         print(f"Exception {e} when reading {path}")
         return 0

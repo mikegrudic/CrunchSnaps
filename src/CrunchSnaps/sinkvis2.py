@@ -143,17 +143,18 @@ def _sink_ids_by_mass(path):
     """IDs of the sink particles in a snapshot, most massive first."""
     import h5py
 
-    with h5py.File(path, "r") as F:
-        if "PartType5" not in F or "ParticleIDs" not in F["PartType5"]:
-            return []
-        ids = np.array(F["PartType5/ParticleIDs"])
-        for m_field in ("Sink_Mass", "BH_Mass", "Masses"):
-            if m_field in F["PartType5"]:
-                m = np.array(F["PartType5/" + m_field])
-                break
-        else:
-            return [int(i) for i in ids]
-    return [int(i) for i in ids[m.argsort()[::-1]]]
+    ids, m = [], []
+    for f in snapshot_files(path):
+        with h5py.File(f, "r") as F:
+            if "PartType5" not in F or "ParticleIDs" not in F["PartType5"]:
+                continue
+            ids.append(np.array(F["PartType5/ParticleIDs"]))
+            m_field = next((k for k in ("Sink_Mass", "BH_Mass", "Masses") if k in F["PartType5"]), None)
+            m.append(np.array(F["PartType5/" + m_field]) if m_field else np.zeros(len(ids[-1])))
+    if not ids:
+        return []
+    ids, m = np.concatenate(ids), np.concatenate(m)
+    return [int(i) for i in ids[m.argsort(kind="stable")[::-1]]]
 
 
 def _expand_each_sink(p):
@@ -487,9 +488,10 @@ def run(files, tasks="SigmaGas", **kwargs):
     Parameters
     ----------
     files : str or list of str
-        Path(s) to one or more GIZMO snapshot HDF5 files, or a path to a
-        directory containing snapshots.  If a directory is given, all
-        ``*.hdf5`` files in it are collected and sorted naturally.  A plain
+        Path(s) to one or more GIZMO snapshot HDF5 files or multi-file
+        ``snapdir_NNN`` directories, or a path to a directory containing
+        snapshots.  If a directory is given, all ``*.hdf5`` files and
+        ``snapdir_*`` directories in it are collected and sorted naturally.  A plain
         string is treated as a single file or directory; a list is rendered in
         order.
     tasks : str or list of str, optional
@@ -570,18 +572,18 @@ def run(files, tasks="SigmaGas", **kwargs):
 
     if isinstance(files, str):
         files = [files]
-    # Expand a single directory to all snapshot HDF5 files it contains.
-    if len(files) == 1 and os.path.isdir(files[0]):
+    # Expand a single output directory (not a snapdir, which is one snapshot) to
+    # all the snapshots it contains.
+    if len(files) == 1 and os.path.isdir(files[0]) and not is_snapdir(files[0]):
         directory = files[0]
         files = natsorted(
-            os.path.join(directory, f)
-            for f in os.listdir(directory)
-            if f.endswith(".hdf5")
+            [os.path.join(directory, f) for f in os.listdir(directory) if f.endswith(".hdf5")]
+            + [d for d in glob(os.path.join(directory, "snapdir_*")) if is_snapdir(d)]
         )
         if not files:
-            raise ValueError(f"No .hdf5 files found in '{directory}'")
+            raise ValueError(f"No .hdf5 files or snapdir_* directories found in '{directory}'")
     else:
-        files = natsorted(files)
+        files = natsorted(normalize_snapshot_paths(files))
 
     arguments = dict(_CLI_DEFAULTS)
     arguments["<files>"] = files
@@ -664,8 +666,9 @@ def main_cli():
     arguments = docopt(__doc__)
     # Split positional args into snapshot files and task specs
     positional = arguments["<args>"]
-    files = [a for a in positional if a.endswith(".hdf5")]
-    pos_tasks = [a for a in positional if not a.endswith(".hdf5")]
+    is_snap = lambda a: a.endswith(".hdf5") or is_snapdir(a)
+    files = normalize_snapshot_paths([a for a in positional if is_snap(a)])
+    pos_tasks = [a for a in positional if not is_snap(a)]
     arguments["<files>"] = files
     if pos_tasks:
         arguments["--tasks"] = ",".join(pos_tasks)
