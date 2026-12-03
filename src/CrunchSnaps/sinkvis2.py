@@ -21,6 +21,14 @@ Options:
     --limits=<min,max>           Dynamic range of surface density colormap
     --v_limits=<min,max>         Dynamic range of kinematic map in km/s
     --SHO_RGB_norm=<f>           Normalization constant for narrow band plot, set automatically by default. If a vector is provided, then each channel is normalized by the correponding component [default: 0.0]
+    --narrowband_lines=<l1,l2,l3>  The three emission lines of HubbleSHO, e.g. O3_5007 or S2_6716+6731 (any line
+                                 starforge_tools.emission can tabulate) [default: S2_6716+6731,Halpha,O3_5007]
+    --narrowband_colors=<9 numbers>  R,G,B colour of each of the three lines. The default draws H-alpha in gold so
+                                 that ionization fronts are gold-brown and the [O III] interior blue; 1,0,0,0,1,0,0,0,1
+                                 puts the lines straight into the red, green and blue channels
+                                 [default: 0.5,0.12,0.06,1,0.72,0.22,0,0.6,1]
+    --narrowband_contrast=<c1,c2,c3>  Power applied to each stretched line before colouring; above 1 suppresses the
+                                 line's faint emission [default: 1,1.3,0.85]
     --camera_distance=<D>        Camera distance if perspective rendering is required [default: inf]
     --camera_up=<x,y,z>          Camera up vector [default: None]
     --pan=<deg>                  Pan angle in degrees (rotation about Y axis) [default: 0]
@@ -221,7 +229,7 @@ def parse_inputs_to_jobparams(input):  # parse input parameters to generate a li
     for c, i in common_params.items():
         if not isinstance(i, str):
             continue
-        if "," in i and c != "tasks":
+        if "," in i and c not in ("tasks", "narrowband_lines"):
             common_params[c] = np.array([float(k) for k in i.split(",")])
         elif i.replace(".", "").replace("e", "").isnumeric() or i == "inf":
             common_params[c] = float(i)
@@ -435,6 +443,9 @@ _CLI_DEFAULTS = {
     "--limits":             None,
     "--v_limits":           None,
     "--SHO_RGB_norm":       "0.0",
+    "--narrowband_lines":   "S2_6716+6731,Halpha,O3_5007",
+    "--narrowband_colors":  "0.5,0.12,0.06,1,0.72,0.22,0,0.6,1",
+    "--narrowband_contrast": "1,1.3,0.85",
     "--camera_distance":    "inf",
     "--camera_up":          None,
     "--pan":                "0",
