@@ -47,8 +47,21 @@ The following built-in task names are available:
     Surface density modulated by velocity dispersion in HSV space.
 
 ``HubbleSHO``
-    Narrowband SII/H-alpha/OIII composite resembling Hubble SHO palette
-    images.
+    Narrowband composite of the Hubble-palette lines, [S II] 6716+6731,
+    H-alpha and [O III] 5007, attenuated by dust. Line emissivities come from
+    ``starforge_tools.emission`` (PyNeb tables and an equilibrium ionization
+    balance driven by the snapshot's radiation bands), which must be installed.
+    ``--narrowband_lines=<l1,l2,l3>`` picks other lines, e.g.
+    ``N2_6584,Halpha,O3_5007``. Each line is stretched separately, raised to
+    its own power (``--narrowband_contrast``) and drawn in its own colour
+    (``--narrowband_colors``). By default H-alpha is gold with extra contrast,
+    [S II] a dim red and [O III] blue, which gives gold-brown ionization
+    fronts around a blue interior; note that the gold of the fronts is then
+    H-alpha, not [S II]. ``--narrowband_colors=1,0,0,0,1,0,0,0,1
+    --narrowband_contrast=1,1,1`` puts the plainly stretched lines straight
+    into the red, green and blue channels. The cached map holds
+    the line intensities in erg/s per code area per steradian, so a fixed
+    ``--SHO_RGB_norm`` keeps the brightness scale constant across frames.
 
 .. figure:: _static/examples/sigmagas_default.png
    :width: 400px
@@ -505,6 +518,9 @@ Full Option Reference
         --cool_cmap=<name>                CoolMap colormap [default: magma]
         --v_limits=<min,max>              CoolMap velocity dispersion range
         --SHO_RGB_norm=<f>                Narrowband normalization [default: 0.0]
+        --narrowband_lines=<l1,l2,l3>     Narrowband emission lines [default: S2_6716+6731,Halpha,O3_5007]
+        --narrowband_colors=<9 numbers>   R,G,B colour of each line [default: 0.5,0.12,0.06,1,0.72,0.22,0,0.6,1]
+        --narrowband_contrast=<c1,c2,c3>  Power applied to each stretched line [default: 1,1.3,0.85]
         --id_mask=<file>                  Particle ID filter (.npy file)
 
 Python API

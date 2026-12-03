@@ -122,7 +122,7 @@ Select the visualization type with ``--map_type``:
     Surface density modulated by velocity dispersion.
 
 ``SHOMap``
-    Narrowband SII/H-alpha/OIII composite.
+    Narrowband [S II]/H-alpha/[O III] composite (needs ``starforge_tools.emission``).
 
 Cubemap Rendering
 -----------------
