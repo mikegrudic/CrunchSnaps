@@ -34,6 +34,13 @@ def _get_font(size):
 # smallest sink marker size, in the units of the log-mass scale used by AddStarsToImage
 _MIN_STAR_SIZE = 1.0
 
+# The narrowband composite: its emission lines, the RGB colour each is drawn in, and the power applied to each
+# stretched line. The lines are the Hubble palette's; H-alpha is gold rather than pure green and has extra contrast,
+# so that ionization fronts come out gold-brown against a blue [O III] interior instead of washing it out.
+NARROWBAND_DEFAULT_LINES = "S2_6716+6731,Halpha,O3_5007"
+NARROWBAND_DEFAULT_COLORS = (0.5, 0.12, 0.06, 1.0, 0.72, 0.22, 0.0, 0.6, 1.0)
+NARROWBAND_DEFAULT_CONTRAST = (1.0, 1.3, 0.85)
+
 
 class Task:
     """Class containing generic routines common to all tasks, and assigns default (null/empty) attributes that any task should have"""
@@ -118,6 +125,9 @@ class SinkVis(Task):
             "unit_scalefac": 1,
             "outputfolder": ".",
             "SHO_RGB_norm": 0,
+            "narrowband_lines": NARROWBAND_DEFAULT_LINES,
+            "narrowband_colors": NARROWBAND_DEFAULT_COLORS,
+            "narrowband_contrast": NARROWBAND_DEFAULT_CONTRAST,
             "outflow_only": False,
             "no_colorbar": False,
             "order": 0,
@@ -1412,15 +1422,26 @@ class SinkVisCoolMap(SinkVis):
 
 
 class SinkVisNarrowbandComposite(SinkVis):
+    """Colour composite of three emission lines, by default those of the Hubble palette: [S II], H-alpha, [O III].
+
+    Line luminosities come from starforge_tools.emission and are attenuated by dust at each line's wavelength;
+    the cached map is the intensity of each line in erg/s per code area per steradian. Each line is stretched
+    separately, raised to its own power (narrowband_contrast) and drawn in its own colour (narrowband_colors: R,G,B
+    of line 1, then line 2, then line 3).
+    """
+
     def __init__(self, params):
-        self.required_maps = set(["SHO_RGB"])  # RGB map of SII, Halpha, and OIII
+        # the lines are part of the map name, so a different set never reads this one's cache
+        lines = params.get("narrowband_lines", NARROWBAND_DEFAULT_LINES)
+        self._map_key = "narrowband_" + "".join(c if c.isalnum() or c == "+" else "_" for c in lines)
+        self.required_maps = set([self._map_key])
         super().__init__(params)
         if self.TaskDone:
             return
         self.AssignDefaultParams()
 
     def blank_map_shape(self, name):
-        if name == "SHO_RGB":
+        if name == self._map_key:
             return self.params["res"], self.params["res"], 3
         return super().blank_map_shape(name)
 
@@ -1438,6 +1459,12 @@ class SinkVisNarrowbandComposite(SinkVis):
                 "PartType0/ParticleIDGenerationNumber",
                 "PartType0/Density",
                 "PartType0/HII",
+                "PartType0/NeutralHydrogenAbundance",
+                "PartType0/MolecularMassFraction",
+                "PartType0/Metallicity",
+                "PartType0/PhotonEnergy",
+                "PartType5/StarLuminosity_Solar",
+                "PartType5/ProtoStellarRadius_inSolar",
             ]
 
     def AssignDefaultParams(self):
@@ -1450,138 +1477,78 @@ class SinkVisNarrowbandComposite(SinkVis):
         # there is no matplotlib axes for the star markers to be drawn on
         self.params["backend"] = "PIL"
 
-    #            self.params["filename_incomplete"] = self.params["filename"].replace(".png",".incomplete.png")
-
     def GenerateMaps(self, snapdata):
         super().GenerateMaps(snapdata)
 
-        if not "SHO_RGB" in self.maps.keys():
-            from skimage.color import rgb2hsv, hsv2rgb
-            from meshoid.radiation import radtransfer
-            # print("Generating SHO map...")
+        if self._map_key not in self.maps:
+            from meshoid.radiation import radtransfer, dust_ext_opacity
+            try:
+                from starforge_tools.emission import Line, line_luminosity
+            except ImportError as err:
+                raise ImportError(
+                    "narrowband maps need starforge_tools.emission: pip install git+https://github.com/mikegrudic/starforge_tools"
+                ) from err
+
+            lines = [Line.parse(s) for s in self.params["narrowband_lines"].split(",")]
+            if len(lines) != 3:
+                raise ValueError("narrowband_lines must name 3 lines, got %r" % self.params["narrowband_lines"])
             _k = self._keep_mask if hasattr(self, "_keep_mask") else slice(None)
-            rho = snapdata["PartType0/Density"][_k]
-            T = snapdata["PartType0/Temperature"][_k]
-            fe = snapdata["PartType0/ElectronAbundance"][_k]
-            hii = snapdata["PartType0/HII"][_k]
-            UnitDensity = snapdata["Header"].get("UnitMass_In_CGS", 1.989e33) / snapdata["Header"].get("UnitLength_In_CGS", 3.086e18)**3
-            nH = rho * UnitDensity / _ac.m_p.cgs.value
-            ne = nH * fe
+            header = snapdata["Header"]
+            unit_mass = header.get("UnitMass_In_CGS", 1.989e33)
+            unit_length = header.get("UnitLength_In_CGS", 3.086e18)
 
-            # ne = np.clip(ne,None,np.percentile(ne,100*(1.0-100/len(ne))) ) #clip by 100th largest value in case we have few rogue cells with extremely large values
-            #            ne = np.clip(ne,None,np.percentile(ne,99)) #clip by 99th percentile, this removes some too bright pixels in Ha, usually at interfaces with dense regions, which are hard to interpolate anyway
+            # emissivity per unit code mass; in perspective self.mass is no longer the cell mass
+            j = line_luminosity(snapdata, lines, mask=_k) / snapdata["PartType0/Masses"][_k][:, None]
+            # dust-to-gas ratio follows the metallicity; a zero opacity would switch the emission off as well
+            Z = snapdata.get("PartType0/Metallicity")
+            Zd = 1.0 if Z is None else np.float64((Z if Z.ndim == 1 else Z[:, 0])[_k]) / 0.0142
+            kappa_solar = dust_ext_opacity(np.array([l.wavelength * 1e-4 for l in lines])).value
+            kappa = np.maximum(Zd, 1e-6) * np.ones(len(self.mass))
+            kappa = kappa[:, None] * kappa_solar * unit_mass / unit_length**2
 
-            wavelength = 6562
-            T4 = T / 1e4
-            j_B_Ha = 1.24e-25 * (T4) ** (-0.942 - 0.031 * np.log(T4)) * 2.86 * nH * hii * ne
-
-            wavelength = 5007
-            ncrit = 1e3
-            j_OIII = (
-                nH
-                * hii
-                * ne
-                * np.exp(-1.5 / T4)
-                / (1 + (ne / ncrit) * T4**-0.5)
-                * np.exp(-14388 / wavelength / T4)
-                * T4**-0.5
-                * np.exp(-14388 / wavelength / T4)
-            )
-
-            wavelength = 6584
-            ncrit = 1e3
-            j_NII = nH * hii * ne / (1 + (ne / ncrit) * T4**-0.5) * np.exp(-14388 / wavelength / T4) * T4**-0.5
-
-            wavelength = 6716
-            ncrit = 1e3
-            j_SII = (
-                nH
-                * hii
-                * ne
-                * np.exp(-1 / T4)
-                / (1 + (ne / ncrit) * T4**-0.5)
-                * np.exp(-14388 / wavelength / T4)
-                * T4**-0.5
-            )
-
-            pc_to_cm = _au.pc.to(_au.cm)
-            msun_to_g = _ac.M_sun.cgs.value
-
-            lum = np.c_[j_B_Ha, j_OIII, j_SII] * pc_to_cm**3 * (self.mass / rho)[:, None]
-            #            lum = np.c_[j_NII,j_OIII,j_SII] * pc_to_cm**3 *  (snapdata["PartType0/Masses"]/rho)[:,None] #NII behaves much better for interpolation than Ha, mostly because it does not diverge in the limit of ne->inf, similar to OIII and SII
-
-            # Here we normalize the emission, but it is done relative to the current emissions, so each snapshot has a different absolute normalization. If an absolute normalization is desired across snapshots, this part should be commented out and a vector should be used for SHO_RGB_norm to normalize individual channels
-            lum_sum = np.sum(lum, axis=0)
-            full_sum = np.sum(lum_sum)
-            if full_sum:
-                if lum_sum[0]:
-                    lum[:, 0] *= full_sum / lum_sum[0]
-                if lum_sum[1]:
-                    lum[:, 1] *= full_sum / lum_sum[1]
-                if lum_sum[2]:
-                    lum[:, 2] *= full_sum / lum_sum[2]
-
-            def get_color_matrix(rot):
-                a = np.eye(3)
-                a = rgb2hsv(a)
-                a[:, 0] += rot
-                a[:, 0] = a[:, 0] % 1
-                a = hsv2rgb(a)
-                return a
-
-            color_matrix = get_color_matrix(-0.3)
-            lum = lum @ color_matrix
-            kappa = np.array([159, 233, 283]) * np.ones_like(self.mass)[:, None] / (pc_to_cm**2 / msun_to_g)
-            if self.params["camera_distance"] < np.inf:
-                lum[:] /= (
-                    self.r[:, None] ** 2
-                )  # have to convert here because smoothing lengths are now in angular units
-                lum[self.pos[:, 2] < 0] = 0  # ignore stuff behind the camera
-                kappa[self.pos[:, 2] < 0] = 0
-
-            self.maps["SHO_RGB"] = radtransfer(
-                np.copy(lum),
+            self.maps[self._map_key] = radtransfer(
+                j,
                 np.copy(self.mass),
-                np.copy(kappa),
+                kappa,
                 np.copy(self.pos),
                 np.copy(self.hsml),
                 self.params["res"],
                 2 * self.params["rmax"],
             ).swapaxes(0, 1)
 
-            self._save_map("SHO_RGB")
+            self._save_map(self._map_key)
 
     def MakeImages(self, snapdata):
-        # sigmoid = lambda x: x/np.sqrt(1+x*x) # tapering function to soften the saturation
         sigmoid = lambda x: x / (1 + x)  # tapering function to soften the saturation
-        ha_map = np.copy(self.maps["SHO_RGB"])
+        intensity = self.maps[self._map_key]
 
-        if hasattr(self.params["SHO_RGB_norm"], "__iter__"):  # normalization constant per channel provided
-            norm = self.params["SHO_RGB_norm"]
-        elif self.params["SHO_RGB_norm"] == 0:  # guess normalization for each channel
-            norm = [
-                np.percentile(ha_map[:, :, 2], 99),
-                np.percentile(ha_map[:, :, 0], 99),
-                np.percentile(ha_map[:, :, 1], 99),
-            ]
+        norm = self.params["SHO_RGB_norm"]
+        if hasattr(norm, "__iter__"):  # normalization constant per channel provided
+            pass
+        elif norm == 0:  # guess normalization for each channel
+            norm = [np.percentile(intensity[:, :, k], 99) for k in range(3)]
             # a channel with no signal at all would otherwise normalize 0/0 to NaN
             norm = [n if n > 0 else 1.0 for n in norm]
             print("Using SHO_RGB normalizations %g %g %g" % (norm[0], norm[1], norm[2]))
-        else:  # use the same normlization constant for each channel
-            norm = [self.params["SHO_RGB_norm"], self.params["SHO_RGB_norm"], self.params["SHO_RGB_norm"]]
-        self.maps["SHO_RGB"][:, :, 0] = sigmoid(ha_map[:, :, 2] / norm[0])
-        self.maps["SHO_RGB"][:, :, 1] = sigmoid(ha_map[:, :, 0] / norm[1])
-        self.maps["SHO_RGB"][:, :, 2] = sigmoid(ha_map[:, :, 1] / norm[2])
+        else:  # use the same normalization constant for each channel
+            norm = [norm, norm, norm]
+        def numbers(name, count):
+            values = self.params[name]
+            values = np.array(values.split(",") if isinstance(values, str) else values, dtype=np.float64)
+            if values.size != count:
+                raise ValueError("%s must be %d numbers, got %r" % (name, count, self.params[name]))
+            return values
+
+        colors, contrast = numbers("narrowband_colors", 9).reshape(3, 3), numbers("narrowband_contrast", 3)
+        stretched = np.dstack([sigmoid(intensity[:, :, k] / norm[k]) ** contrast[k] for k in range(3)])
+        rgb = np.clip(stretched @ colors, 0, 1)[::-1]
 
         if self.params["backend"] == "PIL":
             from PIL import Image
-            rgb = self.maps["SHO_RGB"][::-1]
             self._pil_image = Image.fromarray((np.clip(rgb, 0, 1) * 255).astype(np.uint8), "RGB").convert("RGBA")
         else:
             from matplotlib import pyplot as plt
-            plt.imsave(
-                self.params["filename_incomplete"], self.maps["SHO_RGB"][::-1]
-            )
+            plt.imsave(self.params["filename_incomplete"], np.clip(rgb, 0, 1))
         super().MakeImages(snapdata)
 
 
