@@ -124,6 +124,14 @@ def DoTasksForSimulation(
                 futures[pool.submit(DoParamsPass, chunk, id_mask=id_mask)] = batch
             for f in as_completed(futures):
                 f.result()  # propagate exceptions
+        except BaseException:
+            # cancel_futures can't stop batches that are already running, and each
+            # worker holds one big batch -- on Ctrl+C or a worker error the survivors
+            # would keep rendering as orphans.  Kill them; frames are written via
+            # _incomplete-then-rename, so a mid-write kill leaves no corrupt output.
+            for p in list((pool._processes or {}).values()):
+                p.kill()
+            raise
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
     else:
@@ -485,6 +493,8 @@ def _field_fallback_name(field, F):
     Handles two naming transitions in GIZMO snapshots:
       - KernelMaxRadius (new) <-> SmoothingLength (old)
       - Sink* / Sink_* (new) <-> BH* / BH_* (old)
+    Plus a last-resort Sink_Mass/BH_Mass -> Masses fallback for runs without
+    sink accretion bookkeeping, where the particle mass is the sink mass.
     Returns the fallback field path if found, otherwise None.
     """
     ptype, fname = field.split("/", 1)
@@ -506,6 +516,11 @@ def _field_fallback_name(field, F):
             return alt
     elif fname.startswith("BH"):
         alt = ptype + "/" + "Sink" + fname[2:]
+        if alt in F.keys():
+            return alt
+
+    if fname in ("Sink_Mass", "BH_Mass"):
+        alt = ptype + "/Masses"
         if alt in F.keys():
             return alt
 

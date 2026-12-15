@@ -110,17 +110,33 @@ def test_line_colors(tmp_path):
 
     snapdata, _ = make_snapdata()
     image = lambda task: np.asarray(Image.open(task.params["filename"]).convert("RGB"), dtype=float) / 255
-    plain = run_narrowband(tmp_path / "plain", snapdata, narrowband_colors="1,0,0,0,1,0,0,0,1", narrowband_contrast="1,1,1")
+    plain = run_narrowband(tmp_path / "plain", snapdata, narrowband_colors="1,0,0,0,1,0,0,0,1", narrowband_contrast="1,1,1",
+                           narrowband_stretch=0)
     lines = plain.maps[plain._map_key]
     stretched = np.dstack([c / (np.percentile(c, 99) + c) for c in np.moveaxis(lines, 2, 0)])[::-1]
     assert np.abs(image(plain) - stretched).max() < 2 / 255
     gold = run_narrowband(tmp_path / "gold", snapdata, narrowband_colors=(0, 0, 0, 1.0, 0.72, 0.22, 0, 0, 0),
-                          narrowband_contrast=(1, 2, 1))
+                          narrowband_contrast=(1, 2, 1), narrowband_stretch=0)
     expected = stretched[:, :, 1:2] ** 2 * np.array([1.0, 0.72, 0.22])
     assert np.abs(image(gold) - expected).max() < 2 / 255
     with pytest.raises(ValueError):
         run_narrowband(tmp_path / "bad", snapdata, narrowband_colors="1,0,0")
 
+
+def test_stretch_keeps_colours(tmp_path):
+    """The asinh stretch brightens faint pixels by the same factor in all three channels, so their colour is kept."""
+    from PIL import Image
+
+    snapdata, _ = make_snapdata()
+    image = lambda task: np.asarray(Image.open(task.params["filename"]).convert("RGB"), dtype=float) / 255
+    plain = image(run_narrowband(tmp_path / "plain", snapdata, narrowband_stretch=0))
+    stretched = image(run_narrowband(tmp_path / "stretched", snapdata, narrowband_stretch=0.1))
+    peak = plain.max(axis=2)
+    faint = (peak > 20 / 255) & (peak < 0.2) & (stretched.max(axis=2) < 1)  # above 8-bit rounding, unsaturated
+    assert faint.sum() > 10
+    assert np.all(stretched[faint].sum(axis=1) > 1.5 * plain[faint].sum(axis=1))
+    colour = lambda rgb: rgb / rgb.sum(axis=1, keepdims=True)
+    assert np.abs(colour(stretched[faint]) - colour(plain[faint])).max() < 0.05
 
 def test_perspective(tmp_path):
     """Gas in front of the camera must show up (it has z < 0 in the camera frame)."""
