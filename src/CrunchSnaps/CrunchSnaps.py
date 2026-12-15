@@ -124,6 +124,14 @@ def DoTasksForSimulation(
                 futures[pool.submit(DoParamsPass, chunk, id_mask=id_mask)] = batch
             for f in as_completed(futures):
                 f.result()  # propagate exceptions
+        except BaseException:
+            # cancel_futures can't stop batches that are already running, and each
+            # worker holds one big batch -- on Ctrl+C or a worker error the survivors
+            # would keep rendering as orphans.  Kill them; frames are written via
+            # _incomplete-then-rename, so a mid-write kill leaves no corrupt output.
+            for p in list((pool._processes or {}).values()):
+                p.kill()
+            raise
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
     else:
