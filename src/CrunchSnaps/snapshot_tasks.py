@@ -40,6 +40,7 @@ _MIN_STAR_SIZE = 1.0
 NARROWBAND_DEFAULT_LINES = "S2_6716+6731,Halpha,O3_5007"
 NARROWBAND_DEFAULT_COLORS = (0.5, 0.12, 0.06, 1.0, 0.72, 0.22, 0.0, 0.6, 1.0)
 NARROWBAND_DEFAULT_CONTRAST = (1.0, 1.3, 0.85)
+NARROWBAND_DEFAULT_STRETCH = 0.1
 
 
 class Task:
@@ -128,6 +129,7 @@ class SinkVis(Task):
             "narrowband_lines": NARROWBAND_DEFAULT_LINES,
             "narrowband_colors": NARROWBAND_DEFAULT_COLORS,
             "narrowband_contrast": NARROWBAND_DEFAULT_CONTRAST,
+            "narrowband_stretch": NARROWBAND_DEFAULT_STRETCH,
             "outflow_only": False,
             "no_colorbar": False,
             "order": 0,
@@ -1540,7 +1542,17 @@ class SinkVisNarrowbandComposite(SinkVis):
 
         colors, contrast = numbers("narrowband_colors", 9).reshape(3, 3), numbers("narrowband_contrast", 3)
         stretched = np.dstack([sigmoid(intensity[:, :, k] / norm[k]) ** contrast[k] for k in range(3)])
-        rgb = np.clip(stretched @ colors, 0, 1)[::-1]
+        rgb = stretched @ colors
+        beta = float(self.params["narrowband_stretch"])
+        if beta > 0:
+            # asinh stretch of the brightness, the same factor in all three channels (Lupton et al. 2004), so that
+            # faint gas keeps its colour; saturated pixels are scaled down rather than clipped, for the same reason
+            brightness = rgb.mean(axis=2, keepdims=True)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                gain = np.where(brightness > 0, np.arcsinh(brightness / beta) / brightness, 1 / beta)
+            rgb *= gain / np.arcsinh(1 / beta)
+            rgb /= np.maximum(rgb.max(axis=2, keepdims=True), 1)
+        rgb = np.clip(rgb, 0, 1)[::-1]
 
         if self.params["backend"] == "PIL":
             from PIL import Image

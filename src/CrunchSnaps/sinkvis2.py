@@ -29,6 +29,9 @@ Options:
                                  [default: 0.5,0.12,0.06,1,0.72,0.22,0,0.6,1]
     --narrowband_contrast=<c1,c2,c3>  Power applied to each stretched line before colouring; above 1 suppresses the
                                  line's faint emission [default: 1,1.3,0.85]
+    --narrowband_stretch=<beta>  asinh stretch of the composite's brightness, the same in all three channels so faint
+                                 gas keeps its colour: brightness b becomes asinh(b/beta)/asinh(1/beta). Smaller beta
+                                 lifts faint emission and dust lanes more; 0 is off [default: 0.1]
     --camera_distance=<D>        Camera distance if perspective rendering is required [default: inf]
     --camera_up=<x,y,z>          Camera up vector [default: None]
     --pan=<deg>                  Pan angle in degrees (rotation about Y axis) [default: 0]
@@ -452,6 +455,7 @@ _CLI_DEFAULTS = {
     "--narrowband_lines":   "S2_6716+6731,Halpha,O3_5007",
     "--narrowband_colors":  "0.5,0.12,0.06,1,0.72,0.22,0,0.6,1",
     "--narrowband_contrast": "1,1.3,0.85",
+    "--narrowband_stretch":  "0.1",
     "--camera_distance":    "inf",
     "--camera_up":          None,
     "--pan":                "0",
