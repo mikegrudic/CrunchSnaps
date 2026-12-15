@@ -79,6 +79,11 @@ import contextlib
 import io
 import os
 
+# Rendering is headless; without this, matplotlib's backend auto-probe opens X11
+# connections when DISPLAY is set (e.g. SSH forwarding), which can kill fragile
+# SSH clients -- observed collapsing a VS Code Remote tunnel via Windows OpenSSH 7.7.
+os.environ.setdefault("MPLBACKEND", "Agg")
+
 from docopt import docopt
 from natsort import natsorted
 import numpy as np
