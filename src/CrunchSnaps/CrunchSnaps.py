@@ -542,17 +542,8 @@ def GetSnapData(snappath, required_snapdata, process_num, id_mask=None, sort_by_
         snapdata["Header"] = dict(F["Header"].attrs)
         header = snapdata["Header"]
         time = header["Time"]
-        if "Redshift" in header.keys():
-            z = header["Redshift"]
-            hubble = header["HubbleParam"]
-        else:
-            z = 0
-            hubble = 1
-        # attempt to guess if this is a cosmological simulation from the agreement or lack thereof between time and redshift. note at t=1,z=0, even if non-cosmological, this won't do any harm
-        if np.abs(time * (1.0 + z) - 1.0) < 1.0e-6:
-            cosmological = True
-        else:
-            cosmological = False
+        hubble = header["HubbleParam"] if "Redshift" in header else 1
+        cosmological = is_cosmological(header)
 
         coord_fields = []
         for field in required_snapdata:

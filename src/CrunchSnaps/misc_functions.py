@@ -95,6 +95,15 @@ def NearestImage(dx, boxsize):
     return NearestImage(dx, boxsize)
 
 
+def is_cosmological(header):
+    """Whether the snapshot's Time is a scale factor.  Trusts GIZMO's ComovingIntegrationOn
+    flag; snapshots without it are guessed from Time*(1+Redshift) == 1, which a
+    non-cosmological snapshot at t=1, z=0 also satisfies."""
+    if "ComovingIntegrationOn" in header:
+        return bool(header["ComovingIntegrationOn"])
+    return abs(header["Time"] * (1 + header.get("Redshift", 0)) - 1) < 1e-6
+
+
 def coords_in_box_frame(x, boxsize, tol=0.01):
     """Whether coordinates are expressed in the periodic box frame [0, BoxSize).
 
