@@ -493,6 +493,8 @@ def _field_fallback_name(field, F):
     Handles two naming transitions in GIZMO snapshots:
       - KernelMaxRadius (new) <-> SmoothingLength (old)
       - Sink* / Sink_* (new) <-> BH* / BH_* (old)
+    Plus a last-resort Sink_Mass/BH_Mass -> Masses fallback for runs without
+    sink accretion bookkeeping, where the particle mass is the sink mass.
     Returns the fallback field path if found, otherwise None.
     """
     ptype, fname = field.split("/", 1)
@@ -514,6 +516,11 @@ def _field_fallback_name(field, F):
             return alt
     elif fname.startswith("BH"):
         alt = ptype + "/" + "Sink" + fname[2:]
+        if alt in F.keys():
+            return alt
+
+    if fname in ("Sink_Mass", "BH_Mass"):
+        alt = ptype + "/Masses"
         if alt in F.keys():
             return alt
 
