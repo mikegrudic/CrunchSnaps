@@ -1,4 +1,5 @@
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+import contextlib
 import multiprocessing
 import os
 
@@ -511,6 +512,20 @@ def _field_fallback_name(field, F):
     return None
 
 
+def _read_field_from_chunks(chunks, field):
+    """Concatenate a field over the open files of a (possibly multi-file) snapshot.
+    Chunks holding no particles of that type lack the group and are skipped.
+    Returns None if no chunk has the field under any of its names."""
+    parts = []
+    for F in chunks:
+        name = field if field in F else _field_fallback_name(field, F)
+        if name is not None:
+            parts.append(F[name][:])
+    if not parts:
+        return None
+    return parts[0] if len(parts) == 1 else np.concatenate(parts)
+
+
 def GetSnapData(snappath, required_snapdata, process_num, id_mask=None, sort_by_id=True):
     ptypes_toread = set()
     for s in required_snapdata:
@@ -521,36 +536,25 @@ def GetSnapData(snappath, required_snapdata, process_num, id_mask=None, sort_by_
     wind_ids = np.array([1913298393, 1913298394])  # IDs unique to spawned wind cells
     snapdata = {}
     print("%d: opening " % (process_num), snappath)
-    with h5py.File(snappath, "r") as F:
+    with contextlib.ExitStack() as stack:
+        chunks = [stack.enter_context(h5py.File(f, "r")) for f in snapshot_files(snappath)]
+        F = chunks[0]
         snapdata["Header"] = dict(F["Header"].attrs)
         header = snapdata["Header"]
         time = header["Time"]
-        if "Redshift" in header.keys():
-            z = header["Redshift"]
-            hubble = header["HubbleParam"]
-        else:
-            z = 0
-            hubble = 1
-        # attempt to guess if this is a cosmological simulation from the agreement or lack thereof between time and redshift. note at t=1,z=0, even if non-cosmological, this won't do any harm
-        if np.abs(time * (1.0 + z) - 1.0) < 1.0e-6:
-            cosmological = True
-        else:
-            cosmological = False
+        hubble = header["HubbleParam"] if "Redshift" in header else 1
+        cosmological = is_cosmological(header)
 
         coord_fields = []
         for field in required_snapdata:
-            read_field = field
-            if field not in F.keys():
-                alt = _field_fallback_name(field, F)
-                if alt is not None:
-                    read_field = alt
-                else:
-                    snapdata[field] = None  # mark as unavailable so buffer doesn't reload
-                    continue
+            data = _read_field_from_chunks(chunks, field)
+            if data is None:
+                snapdata[field] = None  # mark as unavailable so buffer doesn't reload
+                continue
             if "ID" in field:
-                snapdata[field] = np.int_(F[read_field][:])
+                snapdata[field] = np.int_(data)
             else:
-                snapdata[field] = np.float32(F[read_field][:])
+                snapdata[field] = np.float32(data)
 
             if "Coordinates" in field:
                 coord_fields.append(field)

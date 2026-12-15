@@ -558,10 +558,9 @@ class SinkVis(Task):
     def AddTimestampToImage(self, header):
         if self.params["no_timestamp"]:
             return
-        # Detect cosmological simulations: Time is scale factor, show redshift
-        z = header.get("Redshift", 0)
         time = self.params["Time"]
-        if "Redshift" in header and abs(time * (1 + z) - 1.0) < 1e-6:
+        if is_cosmological(header):
+            z = 1 / time - 1  # frame time, which may lie between snapshots
             if z < 10:
                 time_text = "z=%.2g" % z
             else:
